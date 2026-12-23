@@ -712,6 +712,737 @@ S.set.dark=1;
   render();
 })();
 </script>
+<style>
+.bub .qe,.bub .qe.ok{padding:0;overflow:hidden;background:#141416;border:1px solid #2c2c31}
+.qe>b{display:block;padding:10px 14px;background:rgba(248,113,113,.12);border-left:3px solid #f87171}
+.qe.ok>b{background:rgba(52,211,153,.12);border-left-color:#34d399}
+.sheet{padding:12px 14px 14px;line-height:1.7}
+.sheet .sh-t{font:600 .85rem var(--f);color:var(--mu);padding-bottom:6px;margin-bottom:8px;border-bottom:1px solid #2c2c31}
+.sheet p{margin:0 0 .65em}
+.sheet .kd{margin:.2em 0 .8em;padding:.6em .5em;background:#1d1d20;border-radius:10px;text-align:center}
+.sheet .katex{font-size:1.02em}
+.sheet>:last-child{margin-bottom:0}
+</style>
+<script>
+/* quiz explanations as a clean worked-solution sheet */
+(function(){
+  const base=quizHTML;
+
+  function sheet(lines,st){
+    /* one sentence per line; maths is hidden in placeholders, so it is never cut */
+    const parts=lines.join('\n').split(/\n+|(?<=[.?!])\s+(?=[A-Z(])/);
+    return parts.filter(p=>p.trim()).map(p=>{
+      let out='',text='';
+      const flush=()=>{
+        if(text.replace(/<[^>]+>|[\s.,;:]/g,''))out+='<p>'+text+'</p>';
+        text='';
+      };
+      p.split(/(\u0001\d+\u0002)/).forEach(bit=>{
+        const m=bit.match(/^\u0001(\d+)\u0002$/);
+        if(!m){text+=inl(esc(bit));return}
+        const raw=(st.r&&st.r[m[1]])||'';
+        const tex=raw.replace(/^(\$\$|\$|\\\[|\\\()|(\$\$|\$|\\\]|\\\))$/g,'');
+        const own=/^(\$\$|\\\[)/.test(raw)||(/^(\$|\\\()/.test(raw)&&/=|\\approx/.test(tex)&&tex.length>14);
+        if(own){flush();out+=km(tex,1)}
+        else text+=st[m[1]];
+      });
+      flush();
+      return out;
+    }).join('');
+  }
+
+  quizHTML=function(k){
+    const {qs,st}=QZ[k], saved=qs.map(q=>q.ex);
+    qs.forEach((q,i)=>{if(q.ex.length)q.ex=['\u0004'+i]});
+    let html=base(k);
+    qs.forEach((q,i)=>{
+      q.ex=saved[i];
+      html=html.split('<div>\u0004'+i+'</div>').join('<div class="sheet"><div class="sh-t">Worked solution</div>'+sheet(q.ex,st)+'</div>');
+    });
+    return html;
+  };
+  render();
+})();
+</script>
+
+<style>
+.pic{display:flex;gap:8px;overflow-x:auto;margin:.6em 0;scroll-snap-type:x mandatory}
+.pic a{flex:0 0 100%;scroll-snap-align:start}
+.pic.many a{flex-basis:86%}
+.pic img{display:block;width:100%;height:220px;object-fit:cover;border-radius:14px;background:#19191b}
+.pic .wait{font:.8rem var(--f);color:var(--mu)}
+</style>
+<script>
+/* image previews v2: Wikipedia + Wikimedia Commons, no captions */
+(function(){
+  const basePrompt=sysPrompt;
+  sysPrompt=function(){
+    return basePrompt()+`
+
+PICTURES (these rules come first)
+- The app can attach photos. To ask for them, put a tag alone on its own line: [[img: search words]]
+- Use it when they ask to see something, or when a photo clearly helps: a city, place, landmark, building, animal, plant, food, object or historical person. Never for greetings, maths, code, quizzes or opinions.
+- Search words: 2 to 4 English words naming exactly that thing. For cities and places write the name then the country, such as [[img: Robe Ethiopia]] or [[img: Hawassa Ethiopia]]. Do not add words like "picture", "show" or "city".
+- For a group, name a real specific example, not a general idea.
+- At most 2 tags per reply.
+- You cannot know whether a photo was found. NEVER write "here is the image", "as you can see", "this picture shows" or anything that mentions a picture. Just give the information, so it reads well with or without one.
+- Never write image links.`;
+  };
+
+  const baseMd=md;
+  md=function(s,o){
+    return baseMd(s,o)
+      .replace(/\[\[img:\s*([^\]<]{2,80})\]\]/gi,(m,q)=>'<span class="pic" data-q="'+q.trim()+'"><span class="wait">…</span></span>')
+      .replace(/\[\[img:[^\]<]*/gi,'');
+  };
+
+  const BAD=/flag|map|locator|logo|coat.of.arms|emblem|seal|diagram|\.svg|\.pdf/i;
+  const api=(host,q)=>fetch('https://'+host+'/w/api.php?action=query&format=json&origin=*&generator=search&'+q)
+    .then(r=>r.json()).then(j=>Object.values((j.query&&j.query.pages)||{}).sort((a,b)=>a.index-b.index));
+
+  async function search(q){
+    q=q.replace(/\b(city|town|picture|photo|image)\b|,/gi,' ').replace(/\s+/g,' ').trim();
+    const words=q.toLowerCase().split(' ').filter(w=>w.length>2&&!/^(ethiopia|the|and)$/.test(w));
+    const found=[],seen=new Set();
+    const add=(src,link)=>{const n=decodeURIComponent(src.split('/').pop()).replace(/^\d+px-/,'');if(!seen.has(n)&&!BAD.test(n)){seen.add(n);found.push({src,link})}};
+
+    /* main article photo, only if the title really matches */
+    try{
+      const w=await api('en.wikipedia.org','gsrlimit=3&prop=pageimages%7Cinfo&piprop=thumbnail&pithumbsize=640&inprop=url&gsrsearch='+encodeURIComponent(q));
+      const p=w.find(p=>p.thumbnail&&words.every(x=>p.title.toLowerCase().includes(x)));
+      if(p)add(p.thumbnail.source,p.fullurl);
+    }catch(e){}
+
+    /* more photos from Wikimedia Commons */
+    const c=await api('commons.wikimedia.org','gsrnamespace=6&gsrlimit=20&prop=imageinfo&iiprop=url%7Cmime&iiurlwidth=640&gsrsearch='+encodeURIComponent(q+' filetype:bitmap'));
+    c.forEach(p=>{const i=p.imageinfo&&p.imageinfo[0];if(i&&i.thumburl&&/jpe?g|png|webp/.test(i.mime)&&!BAD.test(p.title))add(i.thumburl,i.descriptionurl)});
+    return found.slice(0,4);
+  }
+
+  const cache=new Map();
+  const find=q=>{if(!cache.has(q))cache.set(q,search(q).catch(()=>{cache.delete(q);return[]}));return cache.get(q)};
+
+  function fill(){
+    document.querySelectorAll('.pic:not([data-done])').forEach(async el=>{
+      el.dataset.done=1;
+      const list=await find(el.dataset.q);
+      if(!list.length){el.remove();return}
+      el.classList.toggle('many',list.length>1);
+      el.replaceChildren(...list.map(x=>{
+        const a=document.createElement('a'),img=document.createElement('img');
+        a.href=x.link;a.target='_blank';a.rel='noopener';
+        img.src=x.src;img.alt=el.dataset.q;
+        img.onerror=()=>{a.remove();if(!el.children.length)el.remove()};
+        a.appendChild(img);return a;
+      }));
+    });
+  }
+  new MutationObserver(fill).observe(document.querySelector('#app'),{childList:true,subtree:true});
+  render();
+  fill();
+})();
+</script>
+<style>
+.acts{gap:2px}
+.acts .ic.on{color:#fff}
+.acts .ic.on svg{fill:rgba(255,255,255,.3)}
+</style>
+<script>
+/* copy, listen, regenerate, share, like, dislike */
+(function(){
+  const thumb=down=>'<svg class="i" viewBox="0 0 24 24"'+(down?' style="transform:rotate(180deg)"':'')+'><path d="M7 10v11H4V10zM7 10l4-7a2 2 0 0 1 3 2l-1 4h5a2 2 0 0 1 2 2.3l-1.4 8a2 2 0 0 1-2 1.7H7"/></svg>';
+  const btn=(a,i,label,icon,on)=>'<button class="ic s'+(on?' on':'')+'" data-a="'+a+'" data-i="'+i+'" aria-label="'+label+'">'+icon+'</button>';
+
+  const base=msgHTML;
+  msgHTML=function(c){
+    const t=document.createElement('template');t.innerHTML=base(c);
+    const ai=c.msgs.map((m,i)=>i).filter(i=>c.msgs[i].r!=='u');
+    t.content.querySelectorAll('.a').forEach((el,n)=>{
+      const bar=el.querySelector('.acts');if(!bar)return;
+      const i=ai[n],v=c.msgs[i].vote;
+      bar.innerHTML=btn('copy2',i,'Copy',I('copy'))+btn('say',i,'Listen',I('volume'))
+        +(i===c.msgs.length-1?btn('regen',i,'Regenerate',I('redo')):'')
+        +btn('send2',i,'Share',I('share'))
+        +btn('up',i,'Good reply',thumb(0),v==='up')+btn('down',i,'Bad reply',thumb(1),v==='down');
+    });
+    return t.innerHTML;
+  };
+
+  const clean=s=>s.replace(/\[\[img:[^\]]*\]\]/gi,'').trim();
+  function copy(text){
+    const t=document.createElement('textarea');t.value=text;document.body.appendChild(t);t.select();
+    const ok=document.execCommand('copy');t.remove();
+    toast(ok?'Copied':'Could not copy');
+  }
+
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('[data-a]');if(!b)return;
+    const a=b.dataset.a;
+    if(!['copy2','say','send2','up','down'].includes(a))return;
+    const m=cur().msgs[+b.dataset.i],text=clean(m.t);
+    if(a==='copy2')copy(text);
+    else if(a==='say'){
+      if(!('speechSynthesis' in window))return toast('Reading aloud is not supported here');
+      speechSynthesis.speaking?speechSynthesis.cancel():speak(text);
+    }
+    else if(a==='send2'){
+      if(navigator.share)navigator.share({text}).catch(()=>{});
+      else copy(text);
+    }
+    else{m.vote=m.vote===a?'':a;save();render()}
+  });
+  render();
+})();
+</script>
+<style>
+.deck{perspective:900px}
+.mono .bub .deck .fc{min-height:200px;color:#e4e4e7;background:#19191c;border:1px solid #2c2c31;box-shadow:none}
+.mono .bub .deck .fc.flip{background:#1b1e24;border-color:#3a4252}
+.mono .deck .fc .fl,.mono .deck .fc .fh{color:#80808a}
+.mono .deck .fc.flip .fl{color:#8b9bb8}
+.mono .deck .fc .kw.pk{color:#a9b8d4}
+.deck .dn .btn{border-color:#2c2c31}
+.deck .bar{height:2px;border-radius:9px;background:var(--g2);margin-bottom:10px;overflow:hidden}
+.deck .bar i{display:block;height:100%;background:#6b7a99}
+.deck .fc.turn{animation:turn .45s ease}
+.deck .fc.next{animation:next .35s ease}
+.deck .fc.prev{animation:prev .35s ease}
+.deck .fc:active{transform:scale(.97)}
+@keyframes turn{from{transform:rotateY(-60deg);opacity:.4}to{transform:rotateY(0);opacity:1}}
+@keyframes next{from{opacity:0;transform:translateX(20px)}}
+@keyframes prev{from{opacity:0;transform:translateX(-20px)}}
+@media(prefers-reduced-motion:reduce){.deck .fc{animation:none!important}}
+</style>
+<script>
+/* calm, animated flashcards */
+(function(){
+  let move='';
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('[data-a]');
+    move=b?({dflip:'turn',dnext:'next',dprev:'prev'})[b.dataset.a]||'':'';
+  },true);
+
+  const base=deckHTML;
+  deckHTML=function(k){
+    const html=base(k),i=DS[k].i,n=DK[k].cards.length,anim=move;
+    move='';
+    return html
+      .replace('class="fc','class="fc '+anim)
+      .replace('<button','<div class="bar"><i style="width:'+((i+1)/n*100)+'%"></i></div><button');
+  };
+  render();
+})();
+</script>
+<style>
+.songs{display:block;margin:.6em 0}
+.songs:empty{display:none}
+.song{display:block;padding:10px;margin-bottom:8px;background:#19191c;border:1px solid #2c2c31;border-radius:14px;font:.82rem/1.4 var(--f)}
+.song .top{display:flex;gap:10px;align-items:center}
+.song img{width:48px;height:48px;border-radius:8px}
+.song b,.song small{display:block}
+.song small,.song a{color:var(--mu)}
+.song audio{width:100%;height:36px;margin:8px 0 4px;color-scheme:dark}
+.song a{font-size:.72rem;margin-right:14px}
+</style>
+<script>
+/* music previews: the AI names a song, the app finds it on iTunes */
+(function(){
+  const basePrompt=sysPrompt;
+  sysPrompt=function(){
+    return basePrompt()+'\n\nMUSIC: when they ask to hear or find music, add a tag alone on a line: [[song: artist and title]] in English letters. If unsure of a title, give only the artist. At most 3 tags. The app may find nothing and only plays short previews, so never say "here is the song" and never write music links or lyrics.';
+  };
+
+  const baseMd=md;
+  md=function(s,o){
+    return baseMd(s,o)
+      .replace(/\[\[song:\s*([^\]<]{2,100})\]\]/gi,(m,q)=>'<span class="songs" data-q="'+q.trim()+'"></span>')
+      .replace(/\[\[song:[^\]<]*/gi,'');
+  };
+
+  let n=0;
+  function itunes(q){
+    return new Promise(done=>{
+      const cb='itunes'+(++n),s=document.createElement('script');
+      const end=list=>{clearTimeout(timer);window[cb]=()=>{};s.remove();done(list)};
+      const timer=setTimeout(()=>end([]),10000);
+      window[cb]=j=>end(j.results||[]);
+      s.onerror=()=>end([]);
+      s.src='https://itunes.apple.com/search?media=music&entity=song&limit=3&callback='+cb+'&term='+encodeURIComponent(q);
+      document.head.appendChild(s);
+    });
+  }
+
+  const cache=new Map();
+  function fill(){
+    document.querySelectorAll('.songs:not([data-done])').forEach(async el=>{
+      el.dataset.done=1;
+      const q=el.dataset.q;
+      if(!cache.has(q))cache.set(q,itunes(q));
+      const list=(await cache.get(q)).filter(t=>t.previewUrl).slice(0,el.closest('.a')?2:1);
+      if(!list.length){cache.delete(q);return}
+      el.innerHTML=list.map(t=>'<span class="song"><span class="top"><img src="'+esc(t.artworkUrl100)+'" alt=""><span><b>'+esc(t.trackName)+'</b><small>'+esc(t.artistName)+'</small></span></span>'
+        +'<audio controls preload="none" src="'+esc(t.previewUrl)+'"></audio>'
+        +'<a href="'+esc(t.trackViewUrl)+'" target="_blank" rel="noopener">Preview from iTunes</a>'
+        +'<a href="https://www.youtube.com/results?search_query='+encodeURIComponent(t.artistName+' '+t.trackName)+'" target="_blank" rel="noopener">Full song on YouTube</a></span>').join('');
+    });
+  }
+  new MutationObserver(fill).observe(document.querySelector('#app'),{childList:true,subtree:true});
+
+  /* only one song plays at a time */
+  document.addEventListener('play',e=>{
+    document.querySelectorAll('audio').forEach(a=>{if(a!==e.target)a.pause()});
+  },true);
+  render();
+  fill();
+})();
+</script>
+
+<style>
+.qx{--fl:#e3b24f;margin:.8em 0;border:1px solid var(--ln);border-radius:18px;background:#141416;font-family:var(--f);overflow:hidden}
+.qx button{font-family:var(--f);color:var(--tx);cursor:pointer}
+.qx button:disabled{cursor:default;opacity:.4}
+.qx-top{display:flex;align-items:center;gap:8px;padding:10px 12px;font-size:.82rem}
+.qx-top b{flex:1;font-variant-numeric:tabular-nums}
+.qx-b{min-height:36px;padding:0 11px;border:1px solid var(--ln);border-radius:10px;background:none;font-size:.82rem;font-variant-numeric:tabular-nums}
+.qx-nav{display:flex;gap:7px;overflow-x:auto;padding:9px 12px;border-block:1px solid var(--ln);scrollbar-width:none;position:relative}
+.qx .qx-n{flex:0 0 38px;height:38px;border:1px solid var(--ln);border-radius:10px;background:none;font-weight:600}
+.qx .qx-n.ans{background:var(--g2)}
+.qx .qx-n.flag{border-color:var(--fl);color:var(--fl)}
+.qx .qx-n.ok{border-color:#34d399;background:rgba(52,211,153,.16)}
+.qx .qx-n.no{border-color:#f87171;background:rgba(248,113,113,.16)}
+.qx .qx-n.now{outline:2px solid var(--tx);outline-offset:1px}
+.qx-track{display:flex;align-items:flex-start;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;transition:height .2s}
+.qx-track::-webkit-scrollbar,.qx-nav::-webkit-scrollbar{display:none}
+.qx .qx-track>.qc{flex:0 0 100%;min-width:0;scroll-snap-align:start;scroll-snap-stop:always;border:0;border-radius:0;background:none;padding:14px 12px;font-family:var(--fc)}
+.qx-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font:600 .8rem var(--f);color:var(--mu)}
+.qx .qx-track .qn{display:none}
+.qx .op.sel{border-color:var(--tx);background:var(--g2)}
+.qx .qx-flag.on{border-color:var(--fl);color:var(--fl)}
+.qx-foot{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px;padding:10px 12px;border-top:1px solid var(--ln)}
+.qx .qx-foot .qx-b{min-height:44px;font-weight:600}
+.qx .qx-go{background:#e8e8ea;color:#111;border-color:transparent}
+.qx-res{padding:14px 12px;border-bottom:1px solid var(--ln)}
+.qx-res strong{display:block;font:600 2rem var(--f)}
+.qx-res p{color:var(--mu);font-size:.85rem;margin:0 0 10px}
+.qx-res div{display:flex;flex-wrap:wrap;gap:8px}
+.ov .sh.qx-view{max-height:88dvh;overflow-y:auto}
+</style>
+<style>
+.qx{--fl:#e3b24f;margin:.8em 0;border:1px solid var(--ln);border-radius:18px;background:#141416;font-family:var(--f);overflow:hidden}
+.qx button{font-family:var(--f);color:var(--tx);cursor:pointer}
+.qx .qx-b:disabled{cursor:default;opacity:.4}
+.qx-top{display:flex;align-items:center;gap:8px;padding:10px 12px;font-size:.82rem}
+.qx-top b{flex:1;font-variant-numeric:tabular-nums}
+.qx-b{min-height:36px;padding:0 11px;border:1px solid var(--ln);border-radius:10px;background:none;font-size:.82rem;font-variant-numeric:tabular-nums}
+.qx-nav{display:flex;gap:7px;overflow-x:auto;padding:9px 12px;border-block:1px solid var(--ln);scrollbar-width:none;position:relative}
+.qx .qx-n{flex:0 0 38px;height:38px;border:1px solid var(--ln);border-radius:10px;background:none;font-weight:600}
+.qx .qx-n.ans{background:var(--g2)}
+.qx .qx-n.flag{border-color:var(--fl);color:var(--fl)}
+.qx .qx-n.ok{border-color:#34d399;background:rgba(52,211,153,.16)}
+.qx .qx-n.no{border-color:#f87171;background:rgba(248,113,113,.16)}
+.qx .qx-n.now{outline:2px solid var(--tx);outline-offset:1px}
+.qx-track{height:min(56dvh,540px);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;touch-action:pan-y}
+.qx-nav::-webkit-scrollbar{display:none}
+.qx .qx-track>.qc{display:none;border:0;border-radius:0;background:none;padding:14px 12px;font-family:var(--fc)}
+.qx .qx-track>.qc.cur{display:block}
+.qx-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font:600 .8rem var(--f);color:var(--mu)}
+.qx .qx-track .qn{display:none}
+.qx .op.sel{border-color:var(--tx);background:var(--g2)}
+.qx .qx-flag.on{border-color:var(--fl);color:var(--fl)}
+.qx-foot{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px;padding:10px 12px;border-top:1px solid var(--ln)}
+.qx .qx-foot .qx-b{min-height:44px;font-weight:600}
+.qx .qx-go{background:#e8e8ea;color:#111;border-color:transparent}
+.qx-res{padding:14px 12px;border-bottom:1px solid var(--ln)}
+.qx-res strong{display:block;font:600 2rem var(--f)}
+.qx-res p{color:var(--mu);font-size:.85rem;margin:0 0 10px}
+.qx-res div{display:flex;flex-wrap:wrap;gap:8px}
+.ov .sh.qx-view{max-height:88dvh;overflow-y:auto}
+</style>
+
+
+<style>
+.qx{--fl:#e3b24f;margin:.8em 0;border:1px solid var(--ln);border-radius:18px;background:#141416;font-family:var(--f);overflow:hidden}
+.qx button{font-family:var(--f);color:var(--tx);cursor:pointer}
+.qx .qx-b:disabled{cursor:default;opacity:.4}
+.qx-top{display:flex;align-items:center;gap:8px;padding:10px 12px;font-size:.82rem}
+.qx-top b{flex:1;font-variant-numeric:tabular-nums}
+.qx-b{min-height:36px;padding:0 11px;border:1px solid var(--ln);border-radius:10px;background:none;font-size:.82rem;font-variant-numeric:tabular-nums}
+.qx-nav{display:flex;gap:7px;overflow-x:auto;padding:9px 12px;border-block:1px solid var(--ln);scrollbar-width:none;position:relative}
+.qx .qx-n{flex:0 0 38px;height:38px;border:1px solid var(--ln);border-radius:10px;background:none;font-weight:600}
+.qx .qx-n.ans{background:var(--g2)}
+.qx .qx-n.flag{border-color:var(--fl);color:var(--fl)}
+.qx .qx-n.ok{border-color:#34d399;background:rgba(52,211,153,.16)}
+.qx .qx-n.no{border-color:#f87171;background:rgba(248,113,113,.16)}
+.qx .qx-n.now{outline:2px solid var(--tx);outline-offset:1px}
+.qx-track{height:min(56dvh,540px);overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;touch-action:pan-y}
+.qx-nav::-webkit-scrollbar{display:none}
+.qx .qx-track>.qc{display:none;border:0;border-radius:0;background:none;padding:14px 12px;font-family:var(--fc)}
+.qx .qx-track>.qc.cur{display:block}
+.qx-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;font:600 .8rem var(--f);color:var(--mu)}
+.qx .qx-track .qn{display:none}
+.qx .op.sel{border-color:var(--tx);background:var(--g2)}
+.qx .qx-flag.on{border-color:var(--fl);color:var(--fl)}
+.qx-foot{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:8px;padding:10px 12px;border-top:1px solid var(--ln)}
+.qx .qx-foot .qx-b{min-height:44px;font-weight:600}
+.qx .qx-go{background:#e8e8ea;color:#111;border-color:transparent}
+.qx-res{padding:14px 12px;border-bottom:1px solid var(--ln)}
+.qx-res strong{display:block;font:600 2rem var(--f)}
+.qx-res p{color:var(--mu);font-size:.85rem;margin:0 0 10px}
+.qx-res div{display:flex;flex-wrap:wrap;gap:8px}
+.ov .sh.qx-view{max-height:88dvh;overflow-y:auto}
+.qx-card{display:flex;align-items:center;gap:12px;margin:.8em 0;padding:14px;border:1px solid var(--ln);border-radius:16px;background:#141416;font-family:var(--f)}
+.qx-card div{flex:1;min-width:0}.qx-card b{display:block}.qx-card small{color:var(--mu);font-size:.8rem}
+.qx-card button{min-height:44px;padding:0 22px;border:0;border-radius:12px;background:#e8e8ea;color:#111;font:600 .9rem var(--f);cursor:pointer}
+.qx.qx-full{position:fixed;inset:0;z-index:45;margin:0 auto;max-width:520px;display:flex;flex-direction:column;border:0;border-radius:0;background:#0f0f10;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+.qx-bar{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--ln)}
+.qx-bar h2{margin:0;font-size:1rem}
+.qx .qx-bar button{display:grid;place-items:center;width:44px;height:44px;border:1px solid var(--ln);border-radius:50%;background:none}
+.qx-full>*{flex:none}
+.qx .qx-track{flex:1;min-height:0;height:auto;width:100%;margin:0;padding:0;border:0;border-radius:0;background:none;overflow-x:hidden;overflow-y:auto}
+.qx-res strong{font-size:1.4rem}
+/* review screen */
+.qx-done .qx-top{display:none}
+.qx-done .qx-bar h2{flex:1}
+.qx-done .qx-nav{padding:8px 12px}
+.qx-done .qx-n{flex-basis:32px;height:32px;font-size:.8rem}
+.qx-done .qx-h .qx-flag,.qx-done .op.dim,.qx-done .qx-track .qe>b,.qx-done .sheet .sh-t{display:none}
+.qx-done .qx-track>.qc{padding:18px 16px 28px}
+.qx-done .op{padding:8px 12px}
+.qx-done .op::after{margin-left:auto;padding-left:8px;font:600 .72rem var(--f);white-space:nowrap}
+.qx-done .op.ok::after{content:"Correct";color:#34d399}
+.qx-done .op.no::after{content:"Your answer";color:#f87171}
+.qx-done .qx-track .qe{margin-top:18px;padding:16px 0 0;border:0;border-top:1px solid var(--ln);border-radius:0;background:none;font-size:1.05em;overflow:visible}
+.qx-done .sheet{padding:0;line-height:1.85}
+.qx-done .sheet p{margin-bottom:1em}
+.qx-done .sheet .kd{padding:.8em .4em;margin-bottom:1.1em}
+</style>
+<script>
+/* swipeable quiz: one question per page, timer, flags, submit, results, saved sets */
+(function(){
+  const graded=quizHTML, KEY='ethioai_quiz';
+  let D={st:{},saved:[],size:1.02};
+  try{D=Object.assign(D,JSON.parse(store.get(KEY))||{})}catch(e){}
+  const keep=()=>store.set(KEY,JSON.stringify(D));
+  const SECS=60; /* time allowed per question in exam mode */
+  const ids={}; /* quiz key -> saved state id */
+
+  const hash=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))|0;return h};
+  const state=k=>{
+    const id=ids[k]||(ids[k]=k+':'+hash(JSON.stringify(QZ[k].qs.map(q=>[q.t,q.o,q.ans]))));
+    return D.st[id]||(D.st[id]={i:0,p:{},f:{},mode:'exam',timed:1,start:0,end:0,done:0,only:null});
+  };
+  const list=k=>state(k).only||QZ[k].qs.map((q,i)=>i);
+  const clock=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+  const timeText=k=>{
+    const s=state(k),used=s.start?Math.floor(((s.end||Date.now())-s.start)/1000):0;
+    return clock(s.mode==='exam'&&s.timed?Math.max(0,list(k).length*SECS-used):used);
+  };
+  const score=k=>list(k).filter(i=>state(k).p[i]===QZ[k].qs[i].ans).length;
+  const btn=(act,k,label,extra,cls)=>'<button class="qx-b '+(cls||'')+'" data-a="'+act+'" data-k="'+k+'" '+(extra||'')+'>'+label+'</button>';
+
+  const full=function(k){
+    const s=state(k),L=list(k),n=L.length;
+    s.i=Math.min(s.i,n-1);
+    /* let the existing renderer build the cards, graded only where allowed */
+    const show={};
+    L.forEach(i=>{if(s.done)show[i]=s.p[i]||'-';else if(s.mode==='practice'&&s.p[i])show[i]=s.p[i]});
+    QS[k]=show;
+    const t=document.createElement('template');t.innerHTML=graded(k);
+    const all=t.content.querySelectorAll('.qc');
+    const answered=L.filter(i=>s.p[i]).length, flags=L.filter(i=>s.f[i]).length;
+
+    const cards=L.map((i,pos)=>{
+      const c=all[i];
+      c.querySelectorAll('.op').forEach(o=>{
+        if(show[i])return;
+        o.dataset.a='qx-pick';
+        o.classList.toggle('sel',s.p[i]===o.dataset.o);
+      });
+      c.insertAdjacentHTML('afterbegin','<div class="qx-h"><span>Question '+(pos+1)+' of '+n+'</span>'+btn('qx-flag',k,s.f[i]?'⚑ Flagged':'⚐ Flag','data-q="'+i+'"','qx-flag'+(s.f[i]?' on':''))+'</div>');
+      return c.outerHTML;
+    }).join('');
+
+    const nav=L.map((i,pos)=>{
+      const cls=s.done?(s.p[i]===QZ[k].qs[i].ans?'ok':'no'):(s.p[i]?'ans':'');
+      return '<button class="qx-n '+cls+(s.f[i]?' flag':'')+'" data-a="qx-jump" data-k="'+k+'" data-n="'+pos+'" aria-label="Question '+(pos+1)+'">'+(pos+1)+'</button>';
+    }).join('');
+
+    const ok=s.done?score(k):0;
+    return '<div class="qx qx-full'+(s.done?' qx-done':'')+'" role="dialog" aria-label="Quiz" data-full="'+k+'" style="font-size:'+D.size+'rem">'
+      +'<div class="qx-bar">'+btn('qx-back',k,I('back'),'aria-label="Back to chat"','qx-x')+'<h2>'+(s.done?ok+' of '+n+' correct ('+Math.round(ok/n*100)+'%)':'Quiz')+'</h2>'
+      +(s.done?btn('qx-menu',k,'•••','aria-label="Quiz menu"','qx-x'):'')+'</div>'
+      +'<div class="qx-top"><b>'+answered+'/'+n+' answered</b><span class="qx-b" style="display:grid;place-items:center" data-clock="'+k+'">'+timeText(k)+'</span>'
+      +btn('qx-nextflag',k,'⚑ '+flags,flags?'':'disabled')+btn('qx-menu',k,'•••','aria-label="Quiz menu"')+'</div>'
+      +'<div class="qx-nav">'+nav+'</div><div class="qx-track bub">'+cards+'</div>'
+      +'<div class="qx-foot">'+btn('qx-prev',k,'Previous')+(s.done?btn('qx-nextwrong',k,'Next mistake',ok<n?'':'disabled','qx-go')+btn('qx-next',k,'Next')
+      :btn('qx-next',k,'Next')+btn('qx-submit',k,'Submit ('+answered+'/'+n+')','','qx-go'))+'</div></div>';
+  };
+
+  /* what the chat shows: a small card that opens the full screen */
+  quizHTML=function(k){
+    const s=state(k),L=list(k),done=L.filter(i=>s.p[i]).length;
+    const info=s.done?'Score '+score(k)+' of '+L.length:done?done+' of '+L.length+' answered':L.length+' question'+(L.length>1?'s':'');
+    return '<div class="qx-card" data-quiz="'+k+'"><div><b>Quiz</b><small>'+info+'</small></div>'
+      +'<button data-a="qx-open" data-k="'+k+'">'+(s.done?'Review':done?'Resume':'Open')+'</button></div>';
+  };
+  const root=k=>document.querySelector('.qx[data-full="'+k+'"]');
+  const screen=()=>document.querySelector('.qx-full');
+  const html=k=>unst(full(k),QZ[k].st);
+  function open(k){
+    document.querySelectorAll('.ov').forEach(o=>o.remove());
+    const old=screen();
+    if(old)old.outerHTML=html(k);
+    else{history.pushState({qz:1},'');document.body.insertAdjacentHTML('beforeend',html(k))}
+    setup();
+  }
+  /* phone back button closes the quiz and stays in the chat */
+  addEventListener('popstate',e=>{
+    const el=screen();if(!el)return;
+    e.stopImmediatePropagation();
+    document.querySelectorAll('.ov').forEach(o=>o.remove());
+    el.remove();
+  },true);
+
+  /* highlight the current page and fit the height to it */
+  function mark(el){
+    const k=el.dataset.full,s=state(k),track=el.querySelector('.qx-track'),page=track.children[s.i];
+    if(!page)return;
+    const nav=el.querySelector('.qx-nav');
+    el.querySelectorAll('.qx-n').forEach((b,i)=>b.classList.toggle('now',i===s.i));
+    const b=nav.children[s.i];
+    nav.scrollLeft=b.offsetLeft-nav.clientWidth/2+19;
+    [...track.children].forEach(c=>c.classList.toggle('cur',c===page));
+    /* shrink long equations so they stay inside the box */
+    page.querySelectorAll('.kd').forEach(m=>{
+      m.style.fontSize='';
+      if(m.scrollWidth>m.clientWidth)m.style.fontSize=Math.max(.85,m.clientWidth/m.scrollWidth*.96)+'em';
+    });
+    el.querySelector('[data-a="qx-prev"]').disabled=!s.i;
+    el.querySelector('[data-a="qx-next"]').disabled=s.i>=track.children.length-1;
+  }
+  function setup(){
+    document.querySelectorAll('.qx:not([data-ready])').forEach(el=>{
+      el.dataset.ready=1;
+      const s=state(el.dataset.full),track=el.querySelector('.qx-track');
+      mark(el);
+      track.scrollTop=s.y||0;
+      track.addEventListener('scroll',()=>{s.y=track.scrollTop},{passive:true});
+      /* a sideways swipe moves exactly one question */
+      let x=0,y=0,skip=false;
+      track.addEventListener('touchstart',e=>{
+        x=e.touches[0].clientX;y=e.touches[0].clientY;
+        const m=e.target.closest('.kd,pre,.ts');
+        skip=!!m&&m.scrollWidth>m.clientWidth;
+      },{passive:true});
+      track.addEventListener('touchend',e=>{
+        const dx=e.changedTouches[0].clientX-x,dy=e.changedTouches[0].clientY-y;
+        if(!skip&&Math.abs(dx)>60&&Math.abs(dx)>Math.abs(dy)*1.5)jump(el.dataset.full,s.i+(dx<0?1:-1));
+      },{passive:true});
+    });
+  }
+  new MutationObserver(setup).observe(document.body,{childList:true,subtree:true});
+
+  const redraw=k=>{
+    keep();
+    const el=root(k);
+    if(el){el.outerHTML=html(k);setup()}
+    requiz(k);
+  };
+  function jump(k,i){
+    const el=root(k),s=state(k),track=el.querySelector('.qx-track');
+    const n=Math.max(0,Math.min(track.children.length-1,i));
+    if(n===s.i)return;
+    s.i=n;s.y=0;mark(el);track.scrollTop=0;keep();
+  }
+  function begin(k){const s=state(k);if(!s.start)s.start=Date.now()}
+  function finish(k){
+    const s=state(k);if(s.done)return;
+    begin(k);s.done=1;s.end=Date.now();s.i=Math.max(0,list(k).findIndex(i=>s.p[i]!==QZ[k].qs[i].ans));s.y=0;
+    const set=D.saved.find(x=>k.startsWith('saved'+x.id+'z'));
+    if(set)set.last=score(k)+'/'+list(k).length;
+    redraw(k);
+  }
+  function reset(k,only){
+    Object.assign(state(k),{i:0,y:0,p:{},f:{},start:0,end:0,done:0,only:only||null});
+    redraw(k);
+  }
+  function copyText(text){
+    const t=document.createElement('textarea');t.value=text;document.body.appendChild(t);t.select();
+    const ok=document.execCommand('copy');t.remove();toast(ok?'Copied':'Could not copy');
+  }
+  function report(k){
+    const s=state(k),{qs,st}=QZ[k],raw=x=>rawOf(x,st);
+    const bad=list(k).filter(i=>s.p[i]!==qs[i].ans);
+    copyText('Score: '+score(k)+'/'+list(k).length+'\n\n'+bad.map(i=>{
+      const q=qs[i];
+      return raw(q.t.join(' '))+'\nYour answer: '+(s.p[i]||'skipped')+'\nCorrect: '+q.ans+') '+raw((q.o.find(o=>o.l===q.ans)||{t:''}).t);
+    }).join('\n\n'));
+  }
+
+  /* saving keeps the whole reply, so maths and explanations survive */
+  function saveSet(k){
+    const c=cur(),i=+k.split(':')[1].split('z')[0],m=c&&c.msgs[i];
+    if(!m)return toast('This quiz is already saved');
+    if(D.saved.some(x=>x.md===m.t))return toast('This quiz is already saved');
+    D.saved.unshift({id:uid(),title:c.title,md:m.t,last:''});keep();toast('Quiz saved');
+  }
+  function openSet(x){
+    const o=document.createElement('div');o.className='ov';
+    o.innerHTML='<div class="sh qx-view"><div class="row sb"><h2>'+esc(x.title)+'</h2><button class="btn s">Close</button></div><div class="bub">'+md(x.md,{k:'saved'+x.id})+'</div></div>';
+    o.querySelector('.btn').onclick=()=>o.remove();
+    o.onclick=e=>{if(e.target===o)o.remove()};
+    document.body.appendChild(o);
+  }
+  function savedMenu(){
+    if(!D.saved.length)return toast('No saved quizzes yet');
+    menu('Saved quizzes and results',D.saved.slice(0,8).map(x=>['book',esc(x.title)+(x.last?' ('+x.last+')':''),()=>openSet(x)]));
+  }
+
+  function quizMenu(k){
+    const s=state(k),fresh=!s.start;
+    const items=[
+      ['type','Text size',()=>{D.size=D.size>1.15?.92:D.size+.12;redraw(k)}],
+      ['save','Save this quiz',()=>saveSet(k)],
+      ['book','Saved quizzes and results',savedMenu],
+      ['redo','Start over',()=>reset(k)]
+    ];
+    if(fresh)items.unshift(
+      ['gauge',s.mode==='exam'?'Switch to practice mode':'Switch to exam mode',()=>{s.mode=s.mode==='exam'?'practice':'exam';redraw(k);toast(s.mode==='exam'?'Exam: answers after you submit':'Practice: answers right away')}],
+      ['clock',s.timed?'Turn countdown off':'Turn countdown on',()=>{s.timed=s.timed?0:1;redraw(k)}],
+      ['spark','Shuffle question order',()=>{s.only=list(k).slice().sort(()=>Math.random()-.5);s.i=0;s.y=0;redraw(k)}]
+    );
+    if(s.done){
+      items.unshift(['copy','Copy mistakes report',()=>report(k)]);
+      if(score(k)<list(k).length)items.unshift(['redo','Retry mistakes',()=>reset(k,list(k).filter(i=>s.p[i]!==QZ[k].qs[i].ans))]);
+    }
+    menu('Quiz options',items);
+  }
+
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('[data-a^="qx-"]');if(!b)return;
+    const a=b.dataset.a.slice(3),k=b.dataset.k,q=b.dataset.q;
+    if(a==='open'){open(k);return}
+    if(a==='back'){history.back();return}
+    if(a==='pick'){const s=state(k);begin(k);s.p[q]=b.dataset.o;redraw(k);return}
+    const s=state(k);
+    if(a==='flag'){s.f[q]=!s.f[q];redraw(k)}
+    else if(a==='jump')jump(k,+b.dataset.n);
+    else if(a==='prev')jump(k,s.i-1);
+    else if(a==='next')jump(k,s.i+1);
+    else if(a==='nextflag'){
+      const L=list(k),f=L.map((i,p)=>s.f[i]?p:-1).filter(p=>p>=0);
+      jump(k,f.find(p=>p>s.i)??f[0]);
+    }
+    else if(a==='nextwrong'){
+      const w=list(k).map((i,p)=>s.p[i]!==QZ[k].qs[i].ans?p:-1).filter(p=>p>=0);
+      jump(k,w.find(p=>p>s.i)??w[0]);
+    }
+    else if(a==='menu')quizMenu(k);
+    else if(a==='submit'){
+      const left=list(k).filter(i=>!s.p[i]).length;
+      left?ask('Submit with '+left+' unanswered?','Unanswered questions count as wrong.','Submit',()=>finish(k)):finish(k);
+    }
+    else if(a==='wrong')reset(k,list(k).filter(i=>s.p[i]!==QZ[k].qs[i].ans));
+    else if(a==='reset')reset(k);
+    else if(a==='report')report(k);
+  });
+
+  setInterval(()=>{
+    document.querySelectorAll('.qx [data-clock]').forEach(el=>{
+      const k=el.dataset.clock,s=state(k);
+      el.textContent=timeText(k);
+      if(!s.done&&s.start&&s.mode==='exam'&&s.timed&&Date.now()-s.start>=list(k).length*SECS*1000){finish(k);toast('Time is up')}
+    });
+  },1000);
+
+  render();
+  setup();
+})();
+</script>
+<style>
+.vids{display:block;margin:.6em 0}.vids:empty{display:none}
+.vid{margin-bottom:8px;border:1px solid #2c2c31;border-radius:14px;overflow:hidden;background:#19191c;font:.85rem/1.4 var(--f)}
+.vid .scr{display:block;position:relative;width:100%;aspect-ratio:16/9;border:0;padding:0;background:#000;cursor:pointer}
+.vid img,.vid iframe{width:100%;height:100%;object-fit:cover;border:0;display:block}
+.vid .play{position:absolute;inset:0;margin:auto;width:56px;height:40px;border-radius:12px;background:rgba(0,0,0,.75);color:#fff;font:18px/40px var(--f)}
+.vid .tt{padding:10px 12px}.vid b{display:block}.vid small,.vid a{color:var(--mu)}
+</style>
+<script>
+/* video previews: the AI names a video, the app finds it on YouTube */
+(function(){
+  const YK='ethioai_yt_key';
+  const getYt=()=>(store.get(YK)||'').trim();
+
+  const basePrompt=sysPrompt;
+  sysPrompt=function(){
+    return basePrompt()+'\n\nVIDEO: when they ask to watch something, or a short video would clearly help them learn, add a tag alone on a line: [[video: search words]] in English letters. At most 2 tags. The app may find nothing, so never say "here is the video", never invent titles of videos and never write video links.';
+  };
+
+  const baseMd=md;
+  md=function(s,o){
+    return baseMd(s,o)
+      .replace(/\[\[video:\s*([^\]<]{2,100})\]\]/gi,(m,q)=>'<span class="vids" data-q="'+q.trim()+'"></span>')
+      .replace(/\[\[video:[^\]<]*/gi,'');
+  };
+
+  /* key box in Settings, under the AI provider */
+  const baseCard=provCard;
+  provCard=function(){
+    const k=getYt();
+    return baseCard()+'<div class="card"><h2>YouTube videos</h2><p class="mu" style="margin-bottom:8px">'+(k?'Key saved on this device.':'Paste a YouTube Data API key to show videos inside chats.')+'</p>'
+      +'<input class="in" id="yk" type="password" placeholder="YouTube API key" autocomplete="off">'
+      +'<div class="row" style="margin-top:10px"><button class="btn p" data-a="ytsave">Save</button>'+(k?'<button class="btn d" data-a="ytclr">Remove key</button>':'')+'</div></div>';
+  };
+
+  const cache=new Map();
+  function find(q){
+    if(!cache.has(q))cache.set(q,fetch('https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&videoEmbeddable=true&safeSearch=strict&maxResults=1&q='+encodeURIComponent(q),{headers:{'x-goog-api-key':getYt()}})
+      .then(r=>{if(!r.ok)throw 0;return r.json()}).then(j=>(j.items||[])[0]||null)
+      .catch(()=>{cache.delete(q);return null}));
+    return cache.get(q);
+  }
+
+  /* YouTube sends titles with HTML codes such as &amp; */
+  const plainText=t=>{const x=document.createElement('textarea');x.innerHTML=t;return x.value};
+  const link=q=>'https://www.youtube.com/results?search_query='+encodeURIComponent(q);
+
+  function fill(){
+    document.querySelectorAll('.vids:not([data-done])').forEach(async el=>{
+      el.dataset.done=1;
+      const q=el.dataset.q,v=getYt()?await find(q):null;
+      if(!v){
+        el.innerHTML='<span class="vid" style="display:block"><span class="tt" style="display:block"><a href="'+link(q)+'" target="_blank" rel="noopener">Find “'+esc(q)+'” on YouTube</a></span></span>';
+        return;
+      }
+      const s=v.snippet,id=esc(v.id.videoId),title=plainText(s.title);
+      el.innerHTML='<div class="vid"><button class="scr" data-a="vplay" data-v="'+id+'" aria-label="Play video"><img src="'+esc(s.thumbnails.medium.url)+'" alt=""><span class="play">▶</span></button>'
+        +'<div class="tt"><b>'+esc(title)+'</b><small>'+esc(plainText(s.channelTitle))+'</small> · <a href="https://www.youtube.com/watch?v='+id+'" target="_blank" rel="noopener">Open in YouTube</a></div></div>';
+    });
+  }
+  new MutationObserver(fill).observe(document.body,{childList:true,subtree:true});
+
+  document.addEventListener('click',e=>{
+    const b=e.target.closest('[data-a]');if(!b)return;
+    const a=b.dataset.a;
+   if(a==='vplay'){
+      document.querySelectorAll('audio').forEach(x=>x.pause());
+      /* the player loads only after a tap, which saves mobile data */
+      b.innerHTML='<iframe src="https://www.youtube.com/embed/'+b.dataset.v+'?autoplay=1&playsinline=1" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="Video"></iframe>';
+      delete b.dataset.a;
+    }
+    else if(a==='ytsave'){
+      const v=document.querySelector('#yk').value.trim();
+      if(!v)return toast('Paste the key first');
+      store.set(YK,v);cache.clear();toast('Key saved');render();
+    }
+    else if(a==='ytclr'){store.del(YK);cache.clear();toast('Key removed');render()}
+  });
+  render();
+  fill();
+})();
+</script>
+
+
 
 </body>
 </html>
