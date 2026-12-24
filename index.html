@@ -28,6 +28,7 @@ function fail(why){
   msg.appendChild(a);
 }
 (async()=>{
+  if(!q){msg.textContent='Player ready.';return}
   const slot='v:'+q.toLowerCase();
   try{const id=sessionStorage.getItem(slot);if(id)return play(id)}catch(e){}
   try{
